@@ -70,6 +70,11 @@ a.tel-link{color:var(--blue);font-weight:800}
 .chip.bought,.phone-toggle.called{background:var(--green);color:white}
 .chip.missed{background:var(--red-bg);color:var(--red)}
 .chip.substitute{background:var(--blue-bg);color:var(--blue)}
+.chip.delegated{background:#f1e8f6;color:#6a3d84}
+.chip.reserved{background:#fff3d6;color:#7a5200}
+.mini-chip{display:inline-block;margin:2px 4px 0 0;border-radius:6px;padding:1px 7px;font-size:12px;font-weight:800;white-space:normal}
+.order-btn{min-width:40px;margin-left:5px;background:white;border:1px solid #afc8b8;border-radius:8px;font-size:15px;font-weight:800;color:var(--green)}
+.order-btn:disabled{opacity:.3;cursor:default}
 .phone-toggle,.row-action{background:white;border:1px solid #afc8b8;border-radius:8px;font-size:12px;padding:5px 8px;font-weight:800;color:var(--green)}
 .phone-toggle{min-width:91px;color:var(--red);border-color:#d49689}
 .phone-toggle.called{border-color:var(--green)}
@@ -129,10 +134,13 @@ const viewTitle = {
   plan:'仕入れ帳', add:'食材を追加', buy:'買い物チェック',
   finish:'仕入れ結果', suppliers:'設定'
 };
-const statusTitle = {pending:'未', bought:'買った', missed:'買えなかった', substitute:'代わりに買った'};
+const statusTitle = {pending:'未', bought:'買った', missed:'買えなかった', substitute:'代わりに買った', delegated:'任せた'};
+// 「任せた」は設定で登録した名前を付けて表示する（例：母に任せた）
+const stateName = state => state === 'delegated' ? (helperName || 'ほかの人') + 'に任せた' : statusTitle[state];
 const unitChoices = ['匹','本','個','玉','kg','g','パック','ケース','袋','箱','束'];
 // 店名・仕入先は最初は空。使う人が「設定」で登録する
 let shopName = '';
+let helperName = '';
 let priorNames = [];
 let suppliers = [];
 // 仕入れ日ごとに「食材」と「電話済み」を分けて持つ（前の日の電話済みが残らないように）
@@ -149,12 +157,13 @@ function snapshot() {
   Object.keys(book).forEach(k => {
     if (book[k].items.length) days[k] = {items:book[k].items, called:[...book[k].called]};
   });
-  return {app:'明日の仕入れ帳', version:1, savedAt:new Date().toISOString(), shopName, nextId, priorNames, suppliers, days};
+  return {app:'明日の仕入れ帳', version:1, savedAt:new Date().toISOString(), shopName, helperName, nextId, priorNames, suppliers, days};
 }
 function applyData(data) {
   if (!data || data.app !== '明日の仕入れ帳' || !Array.isArray(data.suppliers) || typeof data.days !== 'object') throw new Error('形式が違います');
   suppliers = data.suppliers;
   shopName = typeof data.shopName === 'string' ? data.shopName : '';
+  helperName = typeof data.helperName === 'string' ? data.helperName : '';
   priorNames = Array.isArray(data.priorNames) ? data.priorNames : [];
   nextId = Number(data.nextId) || 1;
   book = {};
@@ -188,6 +197,7 @@ let buyScroll = 0;
 
 // 定休日：毎週水・木、毎月第2火曜（2店舗共通）
 const DAY_CUTOFF_HOUR = 5; // 朝5時までは前の日として扱う（夜0時過ぎの登録対策）
+const MORNING_END_HOUR = 12; // 朝5時〜正午までは「今日の仕入れ」を開く（仕入れの朝に前日の登録分をそのまま見るため）
 function isClosed(d) {
   const w = d.getDay();
   return w === 3 || w === 4 || (w === 2 && d.getDate() >= 8 && d.getDate() <= 14);
@@ -204,16 +214,45 @@ function baseToday(now = new Date()) {
 }
 const fmtDate = d => (d.getMonth()+1) + '月' + d.getDate() + '日（' + '日月火水木金土'[d.getDay()] + '）';
 const isoDate = d => d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
-const autoDay = shiftBusinessDay(baseToday(), 1);
+// 自動で開く仕入れ日：朝5時〜正午で今日が営業日なら「今日」、それ以外は「次の営業日」
+function isMorning(now = new Date()) {
+  return now.getHours() >= DAY_CUTOFF_HOUR && now.getHours() < MORNING_END_HOUR;
+}
+function computeAutoDay(now = new Date()) {
+  const today = baseToday(now);
+  if (isMorning(now) && !isClosed(today)) return today;
+  return shiftBusinessDay(today, 1);
+}
+let autoDay = computeAutoDay();
 let day = autoDay;
 let shortDate = fmtDate(day);
+function dayBook(key) {
+  if (!book[key]) book[key] = {items:[], called:new Set()};
+  return book[key];
+}
 function setDay(d) {
   day = d; shortDate = fmtDate(d);
-  const key = isoDate(d);
-  if (!book[key]) book[key] = {items:[], called:new Set()};
-  items = book[key].items; called = book[key].called;
+  const b = dayBook(isoDate(d));
+  items = b.items; called = b.called;
 }
 setDay(autoDay);
+// 開いたままの状態で朝になっても、アプリに戻ったときに日付を自動で切り替える
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  const next = computeAutoDay();
+  if (isoDate(next) === isoDate(autoDay)) return;
+  const wasAuto = isoDate(day) === isoDate(autoDay);
+  autoDay = next;
+  if (wasAuto && layer.hidden && view !== 'add') { setDay(autoDay); render(); }
+});
+// 取り置き予約の候補日（今の仕入れ日の次から、営業日を8日分）
+function reserveChoices() {
+  const list = [];
+  let d = day;
+  for (let n = 0; n < 8; n++) { d = shiftBusinessDay(d, 1); list.push(d); }
+  return list;
+}
+const fmtIso = key => { const [y,m,d] = key.split('-').map(Number); return fmtDate(new Date(y, m - 1, d)); };
 const root = document.querySelector('#screen');
 const layer = document.querySelector('#layer');
 const title = document.querySelector('#screen-title');
@@ -227,7 +266,10 @@ const pendingItems = () => items.filter(i => i.state === 'pending');
 const label = (name, required = false) => escapeHtml(name) + (required ? '<span class="required">必須</span>' : '<span class="optional">任意</span>');
 const button = (text, action, style = '') => '<button class="btn ' + style + '" data-action="' + action + '">' + text + '</button>';
 const head = (name, extra = '') => '<div class="group-title"><span>' + escapeHtml(name) + '</span>' + extra + '</div>';
-const chip = state => '<span class="chip ' + state + '">' + statusTitle[state] + '</span>';
+const chip = state => '<span class="chip ' + state + '">' + escapeHtml(stateName(state)) + '</span>';
+// 品物名の下に出す小さな印（任せた／取り置き済み）
+const marks = item => (item.state === 'delegated' ? '<span class="mini-chip chip delegated">👤 ' + escapeHtml(stateName('delegated')) + '</span>' : '') +
+  (item.reservedFrom ? '<span class="mini-chip chip reserved">📌 取り置き済み（' + escapeHtml(item.reservedFrom.slice(5).replace('-','/').replace(/^0/,'').replace('/0','/')) + '予約）</span>' : '');
 
 function supplierGroups(list, row, heading) {
   return ['市場','市場以外'].map(area => {
@@ -244,16 +286,18 @@ function renderPlan() {
   // 取り置きの電話は品物ごと
   const outstanding = items.filter(i => i.call && !called.has(i.id)).length;
   const isAuto = isoDate(day) === isoDate(autoDay);
-  const summary = '<div class="summary"><small>' + (isAuto ? '次の営業日（自動）' : '手で変更した仕入れ日') + '</small>' +
+  const isToday = isoDate(day) === isoDate(baseToday());
+  const autoLabel = isToday ? '今日の仕入れ（自動）' : '次の営業日（自動）';
+  const summary = '<div class="summary"><small>' + (isAuto ? autoLabel : '手で変更した仕入れ日') + '</small>' +
     '<div class="date-nav"><button data-action="day:-1" aria-label="前の営業日">‹</button><p class="date-label">' + shortDate +
     'の購入予定</p><button data-action="day:1" aria-label="次の営業日">›</button></div>' +
     (isClosed(day) ? '<p class="closed">この日は定休日です</p>' : '') +
     '<label class="date-pick">日付を選ぶ<input type="date" id="day-pick" value="' + isoDate(day) + '"></label>' +
-    (isAuto ? '' : '<button class="text-action" style="color:#c7e4d1" data-action="day:auto">次の営業日に戻す</button>') +
+    (isAuto ? '' : '<button class="text-action" style="color:#c7e4d1" data-action="day:auto">' + (isoDate(autoDay) === isoDate(baseToday()) ? '今日の仕入れに戻す' : '次の営業日に戻す') + '</button>') +
     '<div class="summary-row"><strong>' + items.length + '品</strong><small>仕入先 ' + listed.length + 'か所</small></div></div>';
   const notice = '<p class="notice ' + (outstanding ? 'pending' : 'good') + '" role="status">取り置きの電話が残っている品物：' + outstanding + '品</p>';
   const groups = supplierGroups(items,
-    item => '<div class="row"><span class="item-name">' + escapeHtml(item.name) + (item.note ? '<small class="helper">' + escapeHtml(item.note) + '</small>' : '') + '</span><span class="quantity">' + planned(item) + '</span>' +
+    item => '<div class="row"><span class="item-name">' + escapeHtml(item.name) + (item.note ? '<small class="helper">' + escapeHtml(item.note) + '</small>' : '') + (marks(item) ? '<span style="display:block">' + marks(item) + '</span>' : '') + '</span><span class="quantity">' + planned(item) + '</span>' +
       (item.call ? '<button class="phone-toggle ' + (called.has(item.id) ? 'called' : '') + '" style="margin-left:8px" data-action="call:' + item.id + '" aria-label="' + escapeHtml(item.name) + 'の電話状況">' + (called.has(item.id) ? '✓ 電話済み' : '☎ 電話する') + '</button>' : '') +
       '<button class="row-action" data-action="plan-edit:' + item.id + '" aria-label="' + escapeHtml(item.name) + 'の登録内容を変更・削除">…</button></div>',
     s => head(s.name));
@@ -282,6 +326,9 @@ function renderAdd() {
     '<div class="field"><label for="food-supplier">' + label('仕入先',true) + '</label><select id="food-supplier" name="supplier" required>' +
     '<option value="">仕入先を選ぶ</option>' + suppliers.map(s => '<option value="' + s.id + '"' + (it && it.supplier === s.id ? ' selected' : '') + '>' + escapeHtml(s.area + ' ／ ' + s.name) + '</option>').join('') + '</select></div>' +
     '<div class="field"><label class="radio-choice" style="justify-content:flex-start;padding:0 12px"><input type="checkbox" name="call" value="yes"' + (it && it.call ? ' checked' : '') + '>☎ この品物は取り置きの電話をする</label></div>' +
+    (!it || it.state === 'pending' || it.state === 'delegated' ?
+      '<div class="field"><label class="radio-choice" style="justify-content:flex-start;padding:0 12px"><input type="checkbox" name="delegate" value="yes"' + (it && it.state === 'delegated' ? ' checked' : '') + '>👤 この品物は' + escapeHtml(helperName || 'ほかの人') + 'に任せる</label>' +
+      (helperName ? '' : '<small class="helper">任せる人の名前は「設定」で登録できます。</small>') + '</div>' : '') +
     '<div class="cols"><div class="field"><label for="food-quantity">' + label('予定数量') + '</label><input id="food-quantity" name="quantity" inputmode="decimal" maxlength="12" placeholder="例：5" value="' + v('quantity') + '"></div>' +
     '<div class="field"><label for="add-unit">' + label('単位') + '</label>' + unitControl('add', it ? it.unit || '' : '') + '</div></div>' +
     '<div class="field"><label for="food-note">' + label('メモ') + '</label><textarea id="food-note" name="note" maxlength="160" placeholder="例：大きめのもの">' + v('note') + '</textarea></div>' +
@@ -313,8 +360,10 @@ function renderBuy() {
   const groups = supplierGroups(visible, item =>
     '<div class="row buy-row"><span class="item-name">' + escapeHtml(item.name) + '<span class="quantity">' +
     (item.state === 'bought' && item.actual ? actual(item) : planned(item)) + '</span>' +
-    (item.state === 'substitute' ? '<small class="subnote">→ ' + escapeHtml(item.memo) + '</small>' : '') + '</span>' +
-    '<button class="status-button" data-action="' + (item.state === 'pending' ? 'quick-buy:' : 'edit:') + item.id + '" aria-label="' + escapeHtml(item.name) + '：' + statusTitle[item.state] + (item.state === 'pending' ? '。押すと「買った」にする' : '。状態を変更') + '">' + chip(item.state) + '</button>' +
+    (item.state === 'substitute' ? '<small class="subnote">→ ' + escapeHtml(item.memo) + '</small>' : '') +
+    (item.state === 'missed' && item.reserveTo ? '<small class="subnote">📌 ' + escapeHtml(fmtIso(item.reserveTo)) + 'に取り置き予約</small>' : '') +
+    (item.reservedFrom ? '<span style="display:block">' + '<span class="mini-chip chip reserved">📌 取り置き済み</span></span>' : '') + '</span>' +
+    '<button class="status-button" data-action="' + (item.state === 'pending' ? 'quick-buy:' : 'edit:') + item.id + '" aria-label="' + escapeHtml(item.name) + '：' + escapeHtml(stateName(item.state)) + (item.state === 'pending' ? '。押すと「買った」にする' : '。状態を変更') + '">' + chip(item.state) + '</button>' +
     '<button class="row-action" data-action="edit:' + item.id + '" aria-label="' + escapeHtml(item.name) + 'の詳細">…</button></div>',
     s => head(s.name));
   return summary + tabs + (groups || '<p class="panel">表示する食材はありません。</p>') + '<div class="actions">' +
@@ -334,8 +383,12 @@ function renderEdit() {
     '<div class="field"><label for="edit-unit">' + label('購入単位') + '</label>' + unitControl('edit',displayUnit) + '</div></div>' +
     '<div class="field"><label for="purchase-note">' + label('購入メモ') + '</label><textarea id="purchase-note" name="memo" maxlength="160" placeholder="例：白菜 2玉（キャベツ高値）">' +
     escapeHtml(item.memo || '') + '</textarea><small class="helper">「代わりに買った」を選ぶときは、代わりの品をメモしてください。</small><small id="memo-error" class="error" role="alert" hidden></small></div>' +
+    '<div class="field"><label for="reserve-day">' + label('取り置きを頼んだ日') + '</label><select id="reserve-day" name="reserve">' +
+    '<option value="">頼んでいない</option>' + reserveChoices().map(d => '<option value="' + isoDate(d) + '"' + (item.reserveTo === isoDate(d) ? ' selected' : '') + '>' + fmtDate(d) + '</option>').join('') +
+    '</select><small class="helper">買えなかった時に選んで「× 買えなかった」を押すと、その日の仕入れ帳に「📌 取り置き済み」で自動で入ります。</small></div>' +
     '<div class="status-controls"><button class="btn primary" value="bought">✓ 買った</button>' +
     '<button class="btn red" value="missed">× 買えなかった</button><button class="btn blue" value="substitute">⇄ 代わりに買った</button>' +
+    '<button class="btn" style="color:#6a3d84;background:#f1e8f6;border-color:#f1e8f6" value="delegated">👤 ' + escapeHtml(stateName('delegated')) + '</button>' +
     (item.state !== 'pending' ? '<button class="btn" value="pending">「未」に戻す</button>' : '') +
     '</div></form>' + '<button class="text-action" data-action="close">閉じる</button>' +
     '<p class="helper" style="text-align:center">品物の削除は「仕入れ帳」の「…」からできます。</p></div>';
@@ -345,10 +398,11 @@ function renderFinish() {
   const results = supplierGroups(items, item =>
     '<div class="row"><span class="item-name">' + escapeHtml(item.name) +
     (item.state === 'bought' && item.actual ? '<small class="helper">購入 ' + actual(item) + '</small>' : '') +
-    (item.memo ? '<small class="helper">' + escapeHtml(item.memo) + '</small>' : '') + '</span>' + chip(item.state) + '</div>',
+    (item.memo ? '<small class="helper">' + escapeHtml(item.memo) + '</small>' : '') +
+    (item.state === 'missed' && item.reserveTo ? '<small class="helper">📌 ' + escapeHtml(fmtIso(item.reserveTo)) + 'に取り置き予約</small>' : '') + '</span>' + chip(item.state) + '</div>',
     s => head(s.name));
   return '<div class="panel done-panel"><h3>✓ 仕入れチェック完了</h3><p class="muted">' + shortDate + '</p></div>' +
-    '<div class="stats">' + Object.keys(statusTitle).map(state => '<div><strong>' + stateCount(state) + '</strong>' + statusTitle[state] + '</div>').join('') +
+    '<div class="stats">' + Object.keys(statusTitle).filter(state => state !== 'delegated' || stateCount(state)).map(state => '<div><strong>' + stateCount(state) + '</strong>' + escapeHtml(stateName(state)) + '</div>').join('') +
     '</div>' + results + '<div class="actions">' + button('仕入れ帳に戻る','plan','primary') + button('買い物チェックに戻る','buy') + '</div>';
 }
 
@@ -357,13 +411,22 @@ function renderSuppliers() {
     '<label for="shop-name" class="muted" style="font-weight:400">画面の上に表示されます（空でもOK）</label>' +
     '<input id="shop-name" name="shop" maxlength="40" placeholder="例：〇〇亭" value="' + escapeHtml(shopName) + '">' +
     '<button class="btn primary" style="margin-top:8px">お店の名前を保存</button></form>' +
+    '<h3 class="section">仕入れを任せる人</h3><form id="helper-form" class="panel">' +
+    '<label for="helper-name" class="muted" style="font-weight:400">「〇〇に任せた」の印に表示されます</label>' +
+    '<input id="helper-name" name="helper" maxlength="20" placeholder="例：母" value="' + escapeHtml(helperName) + '">' +
+    '<button class="btn primary" style="margin-top:8px">名前を保存</button></form>' +
     '<h3 class="section">仕入先</h3>' +
     (suppliers.length ? '' : '<p class="notice pending">まだ仕入先がありません。下の「＋ 仕入先を追加」から登録してください。</p>') +
-    '<p class="notice">名前・分類・電話番号を変更できます。取り置きの電話は、食材を登録するときに品物ごとに選びます。</p>' +
-    ['市場','市場以外'].filter(area => suppliers.some(s => s.area === area)).map(area => '<h3 class="section">' + area + '</h3><div class="group">' +
-    suppliers.filter(s => s.area === area).map(s => '<div class="row"><span class="item-name">' + escapeHtml(s.name) +
+    '<p class="notice">名前・分類・電話番号を変更できます。▲▼で並び順を変えると、仕入れ帳・買い物チェックもその順番で表示されます。</p>' +
+    ['市場','市場以外'].filter(area => suppliers.some(s => s.area === area)).map(area => {
+      const list = suppliers.filter(s => s.area === area);
+      return '<h3 class="section">' + area + '</h3><div class="group">' +
+      list.map((s, i) => '<div class="row"><span class="item-name">' + escapeHtml(s.name) +
       (s.phone ? '<small class="helper">☎ <a class="tel-link" href="tel:' + escapeHtml(s.phone.replace(/[^0-9+]/g,'')) + '">' + escapeHtml(s.phone) + '</a></small>' : '') +
-      '</span><button class="row-action" data-action="supplier:' + s.id + '" aria-label="' + escapeHtml(s.name) + 'を編集">編集</button></div>').join('') + '</div>').join('') +
+      '</span><button class="order-btn" data-action="move:' + s.id + ':-1" aria-label="' + escapeHtml(s.name) + 'を上へ"' + (i === 0 ? ' disabled' : '') + '>▲</button>' +
+      '<button class="order-btn" data-action="move:' + s.id + ':1" aria-label="' + escapeHtml(s.name) + 'を下へ"' + (i === list.length - 1 ? ' disabled' : '') + '>▼</button>' +
+      '<button class="row-action" data-action="supplier:' + s.id + '" aria-label="' + escapeHtml(s.name) + 'を編集">編集</button></div>').join('') + '</div>';
+    }).join('') +
     '<div class="actions">' + button('＋ 仕入先を追加','new-supplier','primary') + '</div>' +
     '<h3 class="section">バックアップ</h3><div class="panel"><p class="muted" style="margin-bottom:8px">データはこのiPhoneの中だけに保存されています。機種変更や故障に備えて、ときどき書き出してください（「ファイル」アプリに保存されます）。</p>' +
     button('バックアップを書き出す','export') +
@@ -589,6 +652,23 @@ function action(command) {
       render();
       document.querySelector('[data-action="call:' + parameter + '"]').focus({preventScroll:true});
       break;
+    case 'move': {
+      // 同じ分類の中で、となりの仕入先と順番を入れかえる
+      const cut = parameter.lastIndexOf(':');
+      const s = seller(parameter.slice(0, cut));
+      const step = Number(parameter.slice(cut + 1));
+      const same = suppliers.filter(x => x.area === s.area);
+      const other = same[same.indexOf(s) + step];
+      if (!other) break;
+      const a = suppliers.indexOf(s), b = suppliers.indexOf(other);
+      suppliers[a] = other; suppliers[b] = s;
+      const y = window.scrollY;
+      render();
+      window.scrollTo(0, y);
+      const again = document.querySelector('[data-action="move:' + s.id + ':' + step + '"]');
+      if (again && !again.disabled) again.focus({preventScroll:true});
+      break;
+    }
     case 'supplier': openSupplier(parameter); break;
     case 'new-supplier': openSupplier(null); break;
     case 'delete':
@@ -686,16 +766,19 @@ document.addEventListener('submit', event => {
     }
     const values = {supplier:field(data,'supplier'), name,
       quantity:field(data,'quantity'), unit:getUnit(data), note:field(data,'note'), call:field(data,'call') === 'yes'};
+    const delegate = field(data,'delegate') === 'yes';
     if (!priorNames.includes(name)) priorNames.unshift(name);
     if (editingId) {
       const it = items.find(i => i.id === editingId);
       Object.assign(it, values);
+      if (it.state === 'pending' && delegate) it.state = 'delegated';
+      else if (it.state === 'delegated' && !delegate) it.state = 'pending';
       if (!it.call) called.delete(it.id);
       editingId = null;
       navigate('plan');
       return;
     }
-    items.push(Object.assign({id:nextId++, state:'pending'}, values));
+    items.push(Object.assign({id:nextId++, state:delegate ? 'delegated' : 'pending'}, values));
     navigate(submitter.value === 'continue' ? 'add' : addBack);
   } else if (form.id === 'edit-form') {
     const state = submitter.value || 'bought';
@@ -712,11 +795,34 @@ document.addEventListener('submit', event => {
     const purchased = state === 'bought' || state === 'substitute';
     Object.assign(item,{state,actual:purchased ? field(data,'actual') : '',
       actualUnit:purchased ? getUnit(data) : '',memo:state === 'pending' ? '' : memo});
+    // 取り置き予約：前に入れた予約を消してから、「買えなかった」で日付があれば入れ直す
+    const reserve = state === 'missed' ? field(data,'reserve') : '';
+    let reservedText = '';
+    if (item.reserveTo !== (reserve || undefined)) {
+      if (item.reserveTo && item.reserveCopy) {
+        const old = dayBook(item.reserveTo);
+        const idx = old.items.findIndex(i => i.id === item.reserveCopy && i.state === 'pending');
+        if (idx >= 0) { old.items.splice(idx,1); old.called.delete(item.reserveCopy); }
+      }
+      delete item.reserveTo; delete item.reserveCopy;
+      if (reserve) {
+        const copy = {id:nextId++, state:'pending', supplier:item.supplier, name:item.name, quantity:item.quantity || '',
+          unit:item.unit || '', note:item.note || '', call:false, reservedFrom:isoDate(day)};
+        dayBook(reserve).items.push(copy);
+        item.reserveTo = reserve; item.reserveCopy = copy.id;
+        reservedText = fmtIso(reserve) + 'の仕入れ帳に「取り置き済み」で入れました';
+      }
+    }
     navigate('buy',true);
+    if (reservedText) showUndo(reservedText, null);
   } else if (form.id === 'shop-form') {
     shopName = field(data,'shop');
     render();
     showUndo('お店の名前を保存しました', null);
+  } else if (form.id === 'helper-form') {
+    helperName = field(data,'helper');
+    render();
+    showUndo('任せる人の名前を保存しました', null);
   } else if (form.id === 'supplier-form') {
     const name = field(data,'name');
     if (!name) {
