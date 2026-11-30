@@ -242,6 +242,9 @@ document.addEventListener('visibilitychange', () => {
   const next = computeAutoDay();
   if (isoDate(next) === isoDate(autoDay)) return;
   const wasAuto = isoDate(day) === isoDate(autoDay);
+  // 「未」の品物が残っている間は切り替えない（買い物の途中で正午を過ぎても、買い忘れにつながらないように）
+  // （据え置くときは自動の日付ごと据え置き、全部チェックし終わったあとで戻った時に切り替える）
+  if (wasAuto && items.some(i => i.state === 'pending')) return;
   autoDay = next;
   if (wasAuto && layer.hidden && view !== 'add') { setDay(autoDay); render(); }
 });
@@ -366,7 +369,11 @@ function renderBuy() {
     '<button class="status-button" data-action="' + (item.state === 'pending' ? 'quick-buy:' : 'edit:') + item.id + '" aria-label="' + escapeHtml(item.name) + '：' + escapeHtml(stateName(item.state)) + (item.state === 'pending' ? '。押すと「買った」にする' : '。状態を変更') + '">' + chip(item.state) + '</button>' +
     '<button class="row-action" data-action="edit:' + item.id + '" aria-label="' + escapeHtml(item.name) + 'の詳細">…</button></div>',
     s => head(s.name));
-  return summary + tabs + (groups || '<p class="panel">表示する食材はありません。</p>') + '<div class="actions">' +
+  // 電話がまだの品物（「未」の品物だけ数える。買えた品物は電話がいらなくなったので数えない）
+  const notCalled = items.filter(i => i.state === 'pending' && i.call && !called.has(i.id));
+  const callNotice = notCalled.length ? '<p class="notice pending" role="status">☎ 取り置きの電話がまだの品物：' + notCalled.length + '品<small class="helper" style="color:inherit;font-weight:400">' +
+    notCalled.map(i => escapeHtml(i.name)).join('、') + '（電話は「仕入れ帳」の画面で記録できます）</small></p>' : '';
+  return summary + callNotice + tabs + (groups || '<p class="panel">表示する食材はありません。</p>') + '<div class="actions">' +
     button('仕入れ終了へ','finish','primary') + button('＋ 予定外の食材を追加','add') + '</div>';
 }
 
@@ -383,8 +390,8 @@ function renderEdit() {
     '<div class="field"><label for="edit-unit">' + label('購入単位') + '</label>' + unitControl('edit',displayUnit) + '</div></div>' +
     '<div class="field"><label for="purchase-note">' + label('購入メモ') + '</label><textarea id="purchase-note" name="memo" maxlength="160" placeholder="例：白菜 2玉（キャベツ高値）">' +
     escapeHtml(item.memo || '') + '</textarea><small class="helper">「代わりに買った」を選ぶときは、代わりの品をメモしてください。</small><small id="memo-error" class="error" role="alert" hidden></small></div>' +
-    '<div class="field"><label for="reserve-day">' + label('取り置きを頼んだ日') + '</label><select id="reserve-day" name="reserve">' +
-    '<option value="">頼んでいない</option>' + reserveChoices().map(d => '<option value="' + isoDate(d) + '"' + (item.reserveTo === isoDate(d) ? ' selected' : '') + '>' + fmtDate(d) + '</option>').join('') +
+    '<div class="field"><label for="reserve-day">' + label('取り置きの受取日') + '</label><select id="reserve-day" name="reserve">' +
+    '<option value="">取り置きなし</option>' + reserveChoices().map(d => '<option value="' + isoDate(d) + '"' + (item.reserveTo === isoDate(d) ? ' selected' : '') + '>' + fmtDate(d) + '</option>').join('') +
     '</select><small class="helper">買えなかった時に選んで「× 買えなかった」を押すと、その日の仕入れ帳に「📌 取り置き済み」で自動で入ります。</small></div>' +
     '<div class="status-controls"><button class="btn primary" value="bought">✓ 買った</button>' +
     '<button class="btn red" value="missed">× 買えなかった</button><button class="btn blue" value="substitute">⇄ 代わりに買った</button>' +
@@ -799,6 +806,7 @@ document.addEventListener('submit', event => {
     const reserve = state === 'missed' ? field(data,'reserve') : '';
     let reservedText = '';
     if (item.reserveTo !== (reserve || undefined)) {
+      const hadReserve = !!item.reserveTo;
       if (item.reserveTo && item.reserveCopy) {
         const old = dayBook(item.reserveTo);
         const idx = old.items.findIndex(i => i.id === item.reserveCopy && i.state === 'pending');
@@ -812,6 +820,8 @@ document.addEventListener('submit', event => {
         item.reserveTo = reserve; item.reserveCopy = copy.id;
         reservedText = fmtIso(reserve) + 'の仕入れ帳に「取り置き済み」で入れました';
       }
+      // アプリの予約を変えても、仕入先の取り置きは変わらないので案内する
+      if (hadReserve) reservedText = (reserve ? '受取日を変更しました。' : '取り置きを取り消しました。') + '仕入先への連絡もお忘れなく';
     }
     navigate('buy',true);
     if (reservedText) showUndo(reservedText, null);
