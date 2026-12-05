@@ -364,6 +364,7 @@ function renderBuy() {
     '<div class="row buy-row"><span class="item-name">' + escapeHtml(item.name) + '<span class="quantity">' +
     (item.state === 'bought' && item.actual ? actual(item) : planned(item)) + '</span>' +
     (item.state === 'substitute' ? '<small class="subnote">→ ' + escapeHtml(item.memo) + '</small>' : '') +
+    (item.state === 'missed' && item.memo ? '<small class="subnote">理由：' + escapeHtml(item.memo) + '</small>' : '') +
     (item.state === 'missed' && item.reserveTo ? '<small class="subnote">📌 ' + escapeHtml(fmtIso(item.reserveTo)) + 'に取り置き予約</small>' : '') +
     (item.reservedFrom ? '<span style="display:block">' + '<span class="mini-chip chip reserved">📌 取り置き済み</span></span>' : '') + '</span>' +
     '<button class="status-button" data-action="' + (item.state === 'pending' ? 'quick-buy:' : 'edit:') + item.id + '" aria-label="' + escapeHtml(item.name) + '：' + escapeHtml(stateName(item.state)) + (item.state === 'pending' ? '。押すと「買った」にする' : '。状態を変更') + '">' + chip(item.state) + '</button>' +
@@ -388,8 +389,8 @@ function renderEdit() {
     '<div class="cols"><div class="field"><label for="actual-quantity">' + label('購入数量') +
     '</label><input id="actual-quantity" name="actual" inputmode="decimal" maxlength="12" value="' + escapeHtml(actualQuantity) + '"></div>' +
     '<div class="field"><label for="edit-unit">' + label('購入単位') + '</label>' + unitControl('edit',displayUnit) + '</div></div>' +
-    '<div class="field"><label for="purchase-note">' + label('購入メモ') + '</label><textarea id="purchase-note" name="memo" maxlength="160" placeholder="例：白菜 2玉（キャベツ高値）">' +
-    escapeHtml(item.memo || '') + '</textarea><small class="helper">「代わりに買った」を選ぶときは、代わりの品をメモしてください。</small><small id="memo-error" class="error" role="alert" hidden></small></div>' +
+    '<div class="field"><label for="purchase-note">' + label('購入メモ・買えなかった理由') + '</label><textarea id="purchase-note" name="memo" maxlength="160" placeholder="例：白菜 2玉（キャベツ高値）／入荷なし">' +
+    escapeHtml(item.memo || '') + '</textarea><small class="helper">「買えなかった」時は、理由を書いておくと後で役立ちます（書かなくてもOK）。「代わりに買った」を選ぶときは、代わりの品をメモしてください（必須）。</small><small id="memo-error" class="error" role="alert" hidden></small></div>' +
     '<div class="field"><label for="reserve-day">' + label('取り置きの受取日') + '</label><select id="reserve-day" name="reserve">' +
     '<option value="">取り置きなし</option>' + reserveChoices().map(d => '<option value="' + isoDate(d) + '"' + (item.reserveTo === isoDate(d) ? ' selected' : '') + '>' + fmtDate(d) + '</option>').join('') +
     '</select><small class="helper">買えなかった時に選んで「× 買えなかった」を押すと、その日の仕入れ帳に「📌 取り置き済み」で自動で入ります。</small></div>' +
